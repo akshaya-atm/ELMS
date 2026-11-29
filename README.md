@@ -242,10 +242,3 @@ ELMS/
 ├── ELMS-Frontend/       Dashboard and chat UI (vanilla JS)
 └── presentation-deck/   Interactive technical presentation (open index.html)
 ```
-
-## ⚠️ Known Limitations
-
-- **Local setup only:** the CORS origin (`127.0.0.1:5500`), the frontend's API address and the non-`Secure` refresh cookie are set for local development.
-- **Chat history is in memory:** it's lost when the backend restarts.
-- **No cancellation yet:** the database allows `CANCELLED`, but there's no cancel action in the API or the assistant.
-- **The top-level manager can't take approved leave:** `EMP001` has no manager, so only auto-approved casual leave works for that account.
