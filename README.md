@@ -214,14 +214,6 @@ Send the returned `accessToken` as `Authorization: Bearer <token>`. Tokens are v
 | `GET` | `/api/leave-requests/{id}/medical-certificate` | Download the certificate |
 | `POST` | `/api/assistant/messages` | Send a message to the AI assistant |
 
-## 🧪 Tests
-
-```bash
-cd ELMS-Backend
-./mvnw test
-```
-
-The 61 tests cover leave application rules, approvals, balance settlement, medical certificates, endpoints and chat memory. `ElmsBackendApplicationTests` starts the full application, so it needs the database, Ollama and the `.env` values loaded, as in "Getting Started".
 
 ## 📁 Project Structure
 
