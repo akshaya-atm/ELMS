@@ -1,118 +1,251 @@
 # Employee Leave Management System (ELMS)
 
-An intelligent Employee Leave Management System that combines a traditional Spring Boot backend with an AI-powered conversational interface. Employees can check balances, ask policy questions, and apply for leave using natural language.
+A leave management system where employees apply for leave, check balances and ask policy questions **in chat**, through an AI assistant backed by Spring AI. The same leave tools are also exposed over the **Model Context Protocol (MCP)**, so external AI clients can use them, with identity always taken from the server-side JWT, never from the model.
 
-## ✨ Key Features
+<p align="center">
+  <img src="presentation-deck/assets/architecture.svg" alt="ELMS architecture" width="800"/>
+</p>
 
-* **Conversational AI Interface:** Apply for leave and manage requests seamlessly through an AI chat assistant instead of complex forms.
-* **Policy Q&A (RAG):** Ask questions about company leave policies and get accurate answers grounded in internal documents via `pgvector`.
-* **Manager Workflows:** Dedicated routes for managers to review, approve, or reject pending leave requests.
-* **Transaction Safety:** Strict database locking ensures leave balances are accurately tracked and never double-spent.
-* **MCP Integration:** Exposes internal system tools via the Model Context Protocol (MCP), allowing external agents (like Claude Desktop) to interact with the system securely.
+## ✨ Features
+
+- **Chat-based leave:** apply for leave, check balances and list requests in plain language. The assistant resolves words like "next Monday" to real dates before calling a tool.
+- **Policy Q&A with RAG:** questions about the leave policy are answered from the company policy document, indexed in PostgreSQL with `pgvector`.
+- **Manager approvals:** managers see their team's pending requests and approve or reject them, in the dashboard or through chat.
+- **Multi-stage approval rules:**
+  - Casual leave (up to 2 working days) is approved automatically.
+  - Annual leave over 5 days and unpaid leave over 3 days need the direct manager and then a second-level manager.
+  - Everything else needs the direct manager.
+- **Medical certificates:** sick leave of 3 or more working days asks for a certificate (PDF, PNG or JPEG, max 1 MB), and the assistant reminds the employee to upload it.
+- **Correct day counting:** weekends and company holidays are excluded, and a request spanning two years is charged to each year's balance.
+- **Safe under concurrency:** balances are reserved on apply and settled on approval or rejection, with database row locks so parallel or retried AI tool calls can't double-spend a balance or create overlapping requests.
+- **MCP server:** the same 9 tools are available to external MCP clients (for example Claude Desktop) at `/mcp`, authenticated with the same JWT.
 
 ## 🛠️ Tech Stack
 
-* **Backend:** Java 21, Spring Boot, Spring Security (JWT)
-* **AI & Data:** Spring AI, Gemini API, Ollama (Embeddings), PostgreSQL 17 + `pgvector`
-* **Frontend:** Vanilla HTML, JavaScript, CSS
+| Area | Technology |
+| :--- | :--- |
+| Backend | Java 25, Spring Boot 4.1, Spring Security (OAuth2 resource server, JWT) |
+| AI | Spring AI 2.0, Google Gemini (chat and tool calling), Ollama `nomic-embed-text` (embeddings) |
+| MCP | Spring AI MCP server, Streamable HTTP transport |
+| Data | PostgreSQL 17 with `pgvector`, Flyway migrations, Spring Data JPA |
+| Frontend | Vanilla HTML, CSS and JavaScript (ES modules, no build step) |
 
-## 🏗️ System Architecture
+## 🧠 How It Works
 
-The system is designed with a unified tool execution boundary. Both internal web clients and external MCP agents interact with the exact same domain logic, with identity securely enforced via server-side JWTs rather than LLM arguments.
+### One tool layer, two clients
 
-<p align="center">
-  <img src="presentation-deck/assets/architecture.svg" alt="System Architecture" width="800"/>
-</p>
+Every leave action is a Spring AI `@Tool` method. The in-app assistant and external MCP clients call the **same** methods, so the business rules exist once.
 
-## 📊 Core Workflows & Data (UML)
+The employee ID is never a tool argument. For in-app chat it comes from the logged-in user's JWT. For MCP it comes from the authenticated request. The model can't act as another employee by changing an argument.
 
-### Leave Application Sequence
-This sequence demonstrates the pessimistic locking mechanism used to safely transition leave balances and prevent "double-spending" during concurrent AI requests.
+| Tool | Who | What it does |
+| :--- | :--- | :--- |
+| `get_employee_profile` | Everyone | Profile, department and reporting manager |
+| `get_leave_balances` | Everyone | Annual, casual and sick balances for a year |
+| `list_my_leave_requests` | Everyone | Own requests with status and certificate state |
+| `apply_leave` | Everyone | Submits a leave request |
+| `prepare_medical_certificate_upload` | Everyone | Opens a secure file picker for a sick-leave certificate |
+| `search_company_leave_policy` | Everyone | Retrieves relevant passages from the leave policy |
+| `list_pending_team_leave_requests` | Managers | Team requests waiting for this manager |
+| `approve_leave_request` | Managers | Approves the current stage of a request |
+| `reject_leave_request` | Managers | Rejects a request and releases the reserved days |
+
+In the in-app chat, manager tools are only offered to managers. Over MCP they're listed for everyone, but the service still checks that the caller is the assigned approver for that stage.
+
+### Applying for leave
 
 ```mermaid
 sequenceDiagram
     actor Employee
-    participant AI as Spring AI Assistant
-    participant Tool as @Tool(apply_leave)
+    participant AI as Spring AI assistant
+    participant Tool as apply_leave
     participant DB as PostgreSQL
 
-    Employee->>AI: "I need to take off next Monday and Tuesday"
-    AI->>Tool: Call apply_leave(2 days)
+    Employee->>AI: "I need leave next Monday and Tuesday"
+    AI->>Tool: apply_leave(ANNUAL, 2026-12-07, 2026-12-08)
     activate Tool
-    Tool->>DB: Request PESSIMISTIC_WRITE Lock on balance
-    DB-->>Tool: Lock Acquired
-    Tool->>DB: Shift 2 days from Available -> Reserved
-    Tool->>DB: Create Leave Request (Status: PENDING)
-    Tool-->>AI: Success (Request ID: 123)
+    Tool->>DB: Lock employee row (PESSIMISTIC_WRITE)
+    Tool->>DB: Check for overlapping active requests
+    Tool->>DB: Lock balance row, check available days
+    Tool->>DB: Move 2 days from available to reserved
+    Tool->>DB: Create request (PENDING) and approval stages
+    Tool-->>AI: Request ID and status
     deactivate Tool
-    AI-->>Employee: "I've reserved your leave. It is pending manager approval."
+    AI-->>Employee: "Your leave is submitted and pending manager approval."
 ```
 
-### Database Schema (ERD)
+Available days = entitled + carried forward − used − reserved. On final approval the reserved days become used days. On rejection they're released.
+
+### Database
+
 ```mermaid
 erDiagram
-    EMPLOYEE ||--o{ LEAVE_BALANCE : "has"
-    EMPLOYEE ||--o{ LEAVE_REQUEST : "submits"
-    
-    EMPLOYEE {
-        UUID id PK
-        String role
-        String department
+    DEPARTMENTS ||--o{ EMPLOYEES : "has"
+    EMPLOYEES ||--o{ EMPLOYEES : "manages"
+    EMPLOYEES ||--o{ LEAVE_BALANCES : "has"
+    EMPLOYEES ||--o{ LEAVE_REQUESTS : "submits"
+    LEAVE_REQUESTS ||--o{ LEAVE_APPROVALS : "goes through"
+    LEAVE_REQUESTS ||--o{ LEAVE_ATTACHMENTS : "has"
+
+    EMPLOYEES {
+        bigint id PK
+        string employee_id "login ID, e.g. EMP001"
+        bigint manager_id FK
     }
-    LEAVE_BALANCE {
-        UUID id PK
-        UUID employee_id FK
+    LEAVE_BALANCES {
+        bigint employee_ref_id FK
+        string leave_type "ANNUAL, CASUAL, SICK"
+        int balance_year
         int entitled_days
-        int reserved_days
+        int carried_forward_days
         int used_days
+        int reserved_days
     }
-    LEAVE_REQUEST {
-        UUID id PK
-        UUID employee_id FK
-        String status "PENDING, APPROVED, REJECTED"
-        Date start_date
-        Date end_date
+    LEAVE_REQUESTS {
+        bigint id PK
+        string leave_type "ANNUAL, CASUAL, SICK, UNPAID"
+        date start_date
+        date end_date
+        int working_days
+        string status "PENDING, APPROVED, REJECTED"
+    }
+    LEAVE_APPROVALS {
+        bigint leave_request_id FK
+        bigint approver_ref_id FK
+        int sequence_no
+        string status
     }
 ```
+
+Company holidays, refresh tokens and the `pgvector` store are separate tables. All schema changes are Flyway migrations in `ELMS-Backend/src/main/resources/db/migration`.
 
 ## 🚀 Getting Started
 
 ### Prerequisites
-* Java 21+
-* Docker (for PostgreSQL)
-* Ollama (running locally with `nomic-embed-text` installed: `ollama run nomic-embed-text`)
-* Gemini API Key
 
-### 1. Database Setup
-Navigate to the backend directory and start the database container:
+- Java 25
+- Docker (for PostgreSQL with `pgvector`)
+- [Ollama](https://ollama.com) running locally, with the embedding model pulled: `ollama pull nomic-embed-text`
+- A Google Gemini API key
+
+### 1. Configure
+
 ```bash
 cd ELMS-Backend
+cp .env.example .env
+```
+
+Fill in `.env`:
+
+```env
+POSTGRES_DB=elms
+POSTGRES_USER=elms_user
+POSTGRES_PASSWORD=elms_password
+JWT_SECRET=<a random base64 string of at least 32 bytes, e.g. from: openssl rand -base64 32>
+API_KEY=<your Gemini API key>
+```
+
+### 2. Start the database
+
+```bash
 docker compose up -d
 ```
 
-### 2. Configuration
-Create an `.env` file in the `ELMS-Backend` directory with your secrets:
-```env
-API_KEY=your_gemini_api_key_here
-JWT_SECRET=your_jwt_secret_here
-```
+### 3. Run the backend
 
-### 3. Run the Backend
-Start the Spring Boot application using the Maven wrapper:
+Spring Boot doesn't read `.env` files by itself, so load it into the shell first:
+
 ```bash
+set -a; source .env; set +a
 ./mvnw spring-boot:run
 ```
 
-### 4. Run the Frontend
-Open a new terminal, navigate to the frontend directory, and serve it using any local web server (e.g., `npx serve` or Python's `http.server`):
+The API starts on `http://127.0.0.1:8080`. On first start, Flyway creates the schema and demo data, and the leave policy is indexed for RAG.
+
+### 4. Run the frontend
+
+The backend only accepts browser requests from `http://127.0.0.1:5500`. Serve `ELMS-Frontend` on that address, using VS Code **Live Server** or:
+
 ```bash
-cd ../ELMS-Frontend
-npx serve .
+cd ELMS-Frontend
+python3 -m http.server 5500 --bind 127.0.0.1
 ```
-Once running, open the provided `localhost` URL in your browser to access the dashboard.
+
+Open **http://127.0.0.1:5500**. Use `127.0.0.1`, not `localhost`.
+
+### Demo logins
+
+| Employee ID | Name | Role | Reports to |
+| :--- | :--- | :--- | :--- |
+| `EMP001` | Anita Sharma | Director | — |
+| `EMP002` | Priya Nair | Engineering Manager | EMP001 |
+| `EMP003` | Kavya Menon | HR Manager | EMP001 |
+| `EMP004` | Arun Kumar | Software Engineer | EMP002 |
+| `EMP005` | Meena Rao | Software Engineer | EMP002 |
+
+All demo accounts use the password **`Demo@1234`**. Log in as `EMP004` to apply for leave, then as `EMP002` to approve it.
+
+## 🔌 Connecting an MCP Client
+
+The MCP server runs at `http://127.0.0.1:8080/mcp` (Streamable HTTP). Every request needs an access token:
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"employeeId":"EMP004","password":"Demo@1234"}'
+```
+
+Send the returned `accessToken` as `Authorization: Bearer <token>`. Tokens are valid for 15 minutes.
+
+## 📡 REST API
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `POST` | `/api/auth/login` | Log in; returns an access token and sets a refresh-token cookie |
+| `POST` | `/api/auth/refresh` | New access token from the refresh cookie (rotated on use) |
+| `POST` | `/api/auth/logout` | Revokes the refresh token |
+| `GET` | `/api/employees/me` | Current employee's profile |
+| `GET` | `/api/leave-balances/me` | Current employee's balances |
+| `GET` | `/api/leave-requests/me` | Current employee's requests |
+| `GET` | `/api/leave-requests/team/pending` | Requests waiting for this manager |
+| `POST` | `/api/leave-requests/{id}/approve` | Approve the current stage |
+| `POST` | `/api/leave-requests/{id}/reject` | Reject a request |
+| `POST` | `/api/leave-requests/{id}/medical-certificate` | Upload a medical certificate |
+| `GET` | `/api/leave-requests/{id}/medical-certificate` | Download the certificate |
+| `POST` | `/api/assistant/messages` | Send a message to the AI assistant |
+
+## 🧪 Tests
+
+```bash
+cd ELMS-Backend
+./mvnw test
+```
+
+The 61 tests cover leave application rules, approvals, balance settlement, medical certificates, endpoints and chat memory. `ElmsBackendApplicationTests` starts the full application, so it needs the database, Ollama and the `.env` values loaded, as in "Getting Started".
 
 ## 📁 Project Structure
 
-* `/ELMS-Backend` - Spring Boot application, domain logic, and REST/MCP endpoints.
-* `/ELMS-Frontend` - Web client dashboard and chat UI.
-* `/presentation-deck` - Technical overview presentation of the system's architecture.
+```text
+ELMS/
+├── ELMS-Backend/        Spring Boot API, AI assistant, MCP server, Flyway migrations
+│   ├── src/main/java/com/akshaya/elmsbackend/
+│   │   ├── agent/       AI assistant service and chat endpoint
+│   │   ├── auth/        Login, JWT and refresh-token rotation
+│   │   ├── config/      Security, CORS, MCP transport and tool registration
+│   │   ├── employee/    Employee profile
+│   │   ├── leave/       Apply, approve/reject, balances, medical certificates
+│   │   ├── rag/         Policy indexing and retrieval (pgvector)
+│   │   └── tool/        @Tool methods shared by chat and MCP
+│   └── src/main/resources/
+│       ├── db/migration/   Flyway SQL migrations and demo data
+│       └── policy/         Leave policy used for RAG
+├── ELMS-Frontend/       Dashboard and chat UI (vanilla JS)
+└── presentation-deck/   Interactive technical presentation (open index.html)
+```
+
+## ⚠️ Known Limitations
+
+- **Local setup only:** the CORS origin (`127.0.0.1:5500`), the frontend's API address and the non-`Secure` refresh cookie are set for local development.
+- **Chat history is in memory:** it's lost when the backend restarts.
+- **No cancellation yet:** the database allows `CANCELLED`, but there's no cancel action in the API or the assistant.
+- **The top-level manager can't take approved leave:** `EMP001` has no manager, so only auto-approved casual leave works for that account.
