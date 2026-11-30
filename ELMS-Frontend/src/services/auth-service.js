@@ -3,6 +3,7 @@ import { API_BASE_URL } from "../config.js";
 const LOGIN_ENDPOINT = `${API_BASE_URL}/auth/login`;
 const REFRESH_ENDPOINT = `${API_BASE_URL}/auth/refresh`;
 const LOGOUT_ENDPOINT = `${API_BASE_URL}/auth/logout`;
+const REFRESH_LOCK = "elms-refresh-token";
 
 export class AuthenticationError extends Error {
   constructor(status, backendMessage, backendCode) {
@@ -56,7 +57,7 @@ export async function login(credentials, { signal } = {}) {
   return readAccessToken(response);
 }
 
-export async function refreshAccessToken({ signal } = {}) {
+async function requestNewAccessToken(signal) {
   console.info("[Auth] Requesting an access token from", REFRESH_ENDPOINT);
   const response = await fetch(REFRESH_ENDPOINT, {
     method: "POST",
@@ -69,6 +70,17 @@ export async function refreshAccessToken({ signal } = {}) {
 
   console.info("[Auth] Token refresh response HTTP status:", response.status);
   return readAccessToken(response);
+}
+
+export async function refreshAccessToken({ signal } = {}) {
+  if (globalThis.navigator?.locks?.request) {
+    return navigator.locks.request(
+      REFRESH_LOCK,
+      signal ? { signal } : {},
+      () => requestNewAccessToken(signal),
+    );
+  }
+  return requestNewAccessToken(signal);
 }
 
 export async function logout({ signal } = {}) {

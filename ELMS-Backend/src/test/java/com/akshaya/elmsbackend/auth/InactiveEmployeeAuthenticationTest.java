@@ -61,16 +61,44 @@ class InactiveEmployeeAuthenticationTest {
     void inactiveEmployeeCannotRefreshAccessToken() {
         RefreshTokenService tokenService = mock(RefreshTokenService.class);
         RefreshTokenRepository tokens = mock(RefreshTokenRepository.class);
+        EmployeeCredentialRepository credentials = mock(EmployeeCredentialRepository.class);
         JwtService jwtService = mock(JwtService.class);
         when(tokenService.hashRefreshToken("raw-token")).thenReturn("hash");
-        when(tokens.findForRotation("hash")).thenReturn(Optional.of(
-                new RefreshToken(employee(false), "hash", Instant.now(), Instant.now().plusSeconds(3600))));
-        AuthController controller = new AuthController(null, jwtService, tokenService, null, tokens);
+        RefreshToken token = new RefreshToken(
+                employee(false), "hash", Instant.now(), Instant.now().plusSeconds(3600));
+        when(tokens.findForRotation("hash")).thenReturn(Optional.of(token));
+        AuthController controller = new AuthController(null, jwtService, tokenService, null, credentials, tokens);
 
         AppException exception = assertThrows(AppException.class,
                 () -> controller.refreshAccessToken("raw-token"));
 
         assertEquals(AuthErrorCode.TOKEN_INVALID, exception.getErrorCode());
+        assertNotNull(token.getRevokedAt());
+        verifyNoInteractions(credentials);
+        verifyNoInteractions(jwtService);
+    }
+
+    @Test
+    void disabledCredentialsCannotRefreshAccessToken() {
+        RefreshTokenService tokenService = mock(RefreshTokenService.class);
+        RefreshTokenRepository tokens = mock(RefreshTokenRepository.class);
+        EmployeeCredentialRepository credentials = mock(EmployeeCredentialRepository.class);
+        JwtService jwtService = mock(JwtService.class);
+        when(tokenService.hashRefreshToken("raw-token")).thenReturn("hash");
+        RefreshToken token = new RefreshToken(
+                employee(true), "hash", Instant.now(), Instant.now().plusSeconds(3600));
+        when(tokens.findForRotation("hash")).thenReturn(Optional.of(token));
+        EmployeeCredential credential = new EmployeeCredential();
+        credential.setEnabled(false);
+        when(credentials.findById(4L)).thenReturn(Optional.of(credential));
+        AuthController controller = new AuthController(null, jwtService, tokenService, null, credentials, tokens);
+
+        AppException exception = assertThrows(AppException.class,
+                () -> controller.refreshAccessToken("raw-token"));
+
+        assertEquals(AuthErrorCode.TOKEN_INVALID, exception.getErrorCode());
+        assertNotNull(token.getRevokedAt());
+        verify(tokens).save(token);
         verifyNoInteractions(jwtService);
     }
 
@@ -78,6 +106,7 @@ class InactiveEmployeeAuthenticationTest {
     void refreshRotatesTokenAndRejectsReplay() {
         RefreshTokenService tokenService = mock(RefreshTokenService.class);
         RefreshTokenRepository tokens = mock(RefreshTokenRepository.class);
+        EmployeeCredentialRepository credentials = mock(EmployeeCredentialRepository.class);
         JwtService jwtService = mock(JwtService.class);
         when(tokenService.hashRefreshToken("raw-token")).thenReturn("hash");
         when(tokenService.generateRefreshToken()).thenReturn("new-raw-token");
@@ -85,6 +114,9 @@ class InactiveEmployeeAuthenticationTest {
         RefreshToken oldToken = new RefreshToken(
                 employee(true), "hash", Instant.now(), Instant.now().plusSeconds(3600));
         when(tokens.findForRotation("hash")).thenReturn(Optional.of(oldToken));
+        EmployeeCredential credential = new EmployeeCredential();
+        credential.setEnabled(true);
+        when(credentials.findById(4L)).thenReturn(Optional.of(credential));
         AtomicReference<RefreshToken> replacementToken = new AtomicReference<>();
         when(tokens.saveAndFlush(any(RefreshToken.class))).thenAnswer(invocation -> {
             RefreshToken replacement = invocation.getArgument(0);
@@ -95,7 +127,7 @@ class InactiveEmployeeAuthenticationTest {
         when(tokens.findReplacementForReplay(23L)).thenAnswer(invocation ->
                 Optional.of(replacementToken.get()));
         when(jwtService.generateAccessToken("EMP004")).thenReturn("access-token");
-        AuthController controller = new AuthController(null, jwtService, tokenService, null, tokens);
+        AuthController controller = new AuthController(null, jwtService, tokenService, null, credentials, tokens);
 
         var response = controller.refreshAccessToken("raw-token");
         LoginResponse body = (LoginResponse) response.getBody();
@@ -118,6 +150,7 @@ class InactiveEmployeeAuthenticationTest {
     void replayOfOlderTokenRevokesLatestReplacement() {
         RefreshTokenService tokenService = mock(RefreshTokenService.class);
         RefreshTokenRepository tokens = mock(RefreshTokenRepository.class);
+        EmployeeCredentialRepository credentials = mock(EmployeeCredentialRepository.class);
         JwtService jwtService = mock(JwtService.class);
         when(tokenService.hashRefreshToken("old-raw-token")).thenReturn("old-hash");
         Instant now = Instant.now();
@@ -132,7 +165,7 @@ class InactiveEmployeeAuthenticationTest {
         when(tokens.findForRotation("old-hash")).thenReturn(Optional.of(first));
         when(tokens.findReplacementForReplay(2L)).thenReturn(Optional.of(second));
         when(tokens.findReplacementForReplay(3L)).thenReturn(Optional.of(latest));
-        AuthController controller = new AuthController(null, jwtService, tokenService, null, tokens);
+        AuthController controller = new AuthController(null, jwtService, tokenService, null, credentials, tokens);
 
         assertThrows(AppException.class, () -> controller.refreshAccessToken("old-raw-token"));
 

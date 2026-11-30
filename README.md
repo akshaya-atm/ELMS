@@ -17,8 +17,8 @@ A leave management system where employees apply for leave, check balances and as
   - Everything else needs the direct manager.
 - **Medical certificates:** sick leave of 3 or more working days asks for a certificate (PDF, PNG or JPEG, max 1 MB), and the assistant reminds the employee to upload it.
 - **Correct day counting:** weekends and company holidays are excluded, and a request spanning two years is charged to each year's balance.
-- **Safe under concurrency:** balances are reserved on apply and settled on approval or rejection, with database row locks so parallel or retried AI tool calls can't double-spend a balance or create overlapping requests.
-- **MCP server:** the same 9 tools are available to external MCP clients (for example Claude Desktop) at `/mcp`, authenticated with the same JWT.
+- **Balance protection:** balances are reserved on apply and settled on approval or rejection. Database row locks serialize submissions and decisions to protect balances and prevent overlapping requests.
+- **MCP server:** the same 9 tools are available at `/mcp` to clients that support Streamable HTTP with a custom bearer token.
 
 ## 🛠️ Tech Stack
 
@@ -44,7 +44,7 @@ The employee ID is never a tool argument. For in-app chat it comes from the logg
 | `get_leave_balances` | Everyone | Annual, casual and sick balances for a year |
 | `list_my_leave_requests` | Everyone | Own requests with status and certificate state |
 | `apply_leave` | Everyone | Submits a leave request |
-| `prepare_medical_certificate_upload` | Everyone | Opens a secure file picker for a sick-leave certificate |
+| `prepare_medical_certificate_upload` | Everyone | Checks upload eligibility; the dashboard can then open a file picker |
 | `search_company_leave_policy` | Everyone | Retrieves relevant passages from the leave policy |
 | `list_pending_team_leave_requests` | Managers | Team requests waiting for this manager |
 | `approve_leave_request` | Managers | Approves the current stage of a request |
@@ -61,7 +61,7 @@ sequenceDiagram
     participant Tool as apply_leave
     participant DB as PostgreSQL
 
-    Employee->>AI: "I need leave next Monday and Tuesday"
+    Employee->>AI: "Apply for annual leave on 2026-12-07 and 2026-12-08"
     AI->>Tool: apply_leave(ANNUAL, 2026-12-07, 2026-12-08)
     activate Tool
     Tool->>DB: Lock employee row (PESSIMISTIC_WRITE)
@@ -135,13 +135,13 @@ cd ELMS-Backend
 cp .env.example .env
 ```
 
-Fill in `.env`:
+Fill in `.env` using the example below. Generate the JWT secret with `openssl rand -base64 32` and paste the result as its value.
 
 ```env
 POSTGRES_DB=elms
 POSTGRES_USER=elms_user
 POSTGRES_PASSWORD=elms_password
-JWT_SECRET=<a random base64 string of at least 32 bytes, e.g. from: openssl rand -base64 32>
+JWT_SECRET=<paste the generated base64 secret>
 API_KEY=<your Gemini API key>
 ```
 
@@ -209,17 +209,32 @@ docker compose up -d
 
 The application-context test uses a mock vector store, so Ollama is not needed for the test suite. A non-empty placeholder `API_KEY` is enough for tests; using the chat assistant requires a real Gemini key. Running the backend itself still requires Ollama with `nomic-embed-text` installed.
 
-## 🔌 Connecting an MCP Client
-
-The MCP server runs at `http://127.0.0.1:8080/mcp` (Streamable HTTP). Every request needs an access token:
+With Node.js 22 or newer installed, run the frontend refresh-coordination test from the repository root:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8080/api/auth/login \
+node --test ELMS-Frontend/tests/auth-service.test.mjs
+```
+
+## 🔌 Connecting an MCP Client
+
+With the backend running, choose **Streamable HTTP** in your MCP client and enter `http://127.0.0.1:8080/mcp` as the server URL. In a terminal, log in and save the refresh cookie in a private temporary file.
+
+```bash
+cookie_jar=$(mktemp)
+curl -sS -c "$cookie_jar" -X POST http://127.0.0.1:8080/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"employeeId":"EMP004","password":"Demo@1234"}'
 ```
 
-Send the returned `accessToken` as `Authorization: Bearer <token>`. Tokens are valid for 15 minutes.
+Copy the returned `accessToken` into the client’s bearer-token field, or set the header `Authorization: Bearer <accessToken>`. Connect and list the available tools.
+
+The access token lasts **15 minutes**. The ELMS dashboard refreshes it automatically after a `401`. For an MCP client configured with a pasted token, run this command in the same terminal when the token expires:
+
+```bash
+curl -sS -b "$cookie_jar" -c "$cookie_jar" -X POST http://127.0.0.1:8080/api/auth/refresh
+```
+
+Paste the new `accessToken` into the client and reconnect. The command sends the current refresh cookie and saves its replacement in the same file. Run one refresh at a time. Seven days after the original login, log in again.
 
 ## 📡 REST API
 

@@ -3,6 +3,7 @@ package com.akshaya.elmsbackend.auth;
 import com.akshaya.elmsbackend.common.exception.AppException;
 import com.akshaya.elmsbackend.employee.entity.Employee;
 import com.akshaya.elmsbackend.employee.repository.EmployeeRepository;
+import com.akshaya.elmsbackend.employee.repository.EmployeeCredentialRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -29,15 +30,17 @@ public class AuthController {
     private final JwtService jwtService;
     private final RefreshTokenService refreshTokenService;
     private final EmployeeRepository employeeRepository;
+    private final EmployeeCredentialRepository employeeCredentialRepository;
     private final RefreshTokenRepository refreshTokenRepository;
 
     public AuthController(AuthenticationManager authenticationManager, JwtService jwtService
     , RefreshTokenService refreshTokenService, EmployeeRepository employeeRepository
-    ,RefreshTokenRepository refreshTokenRepository) {
+    , EmployeeCredentialRepository employeeCredentialRepository, RefreshTokenRepository refreshTokenRepository) {
         this.authenticationManager = authenticationManager;
         this.jwtService = jwtService;
         this.refreshTokenService = refreshTokenService;
         this.employeeRepository=employeeRepository;
+        this.employeeCredentialRepository=employeeCredentialRepository;
         this.refreshTokenRepository=refreshTokenRepository;
     }
     @PostMapping("/login")
@@ -101,7 +104,10 @@ public class AuthController {
             throw new AppException(AuthErrorCode.TOKEN_EXPIRED, "Expired or revoked refresh token");
         }
         Employee employee = tokenEntity.getEmployee();
-        if (!employee.isActive()) {
+        if (!employee.isActive() || employeeCredentialRepository.findById(employee.getId())
+                .filter(credential -> credential.isEnabled()).isEmpty()) {
+            tokenEntity.revoke(now);
+            refreshTokenRepository.save(tokenEntity);
             throw new AppException(AuthErrorCode.TOKEN_INVALID, "Invalid refresh token");
         }
         String replacement = refreshTokenService.generateRefreshToken();
