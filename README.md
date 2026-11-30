@@ -2,9 +2,7 @@
 
 A leave management system where employees apply for leave, check balances and ask policy questions **in chat**, through an AI assistant backed by Spring AI. The same leave tools are also exposed over the **Model Context Protocol (MCP)**, so external AI clients can use them, with identity always taken from the server-side JWT, never from the model.
 
-<p align="center">
-  <img src="presentation-deck/assets/architecture.svg" alt="ELMS architecture" width="800"/>
-</p>
+
 
 ## ✨ Features
 
@@ -273,5 +271,4 @@ ELMS/
 │       ├── db/migration/   Flyway SQL migrations and demo data
 │       └── policy/         Leave policy used for RAG
 ├── ELMS-Frontend/       Dashboard and chat UI (vanilla JS)
-└── presentation-deck/   Interactive technical presentation (open index.html)
 ```
