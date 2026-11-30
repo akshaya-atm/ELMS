@@ -125,7 +125,7 @@ Company holidays, refresh tokens and the `pgvector` store are separate tables. A
 
 - Java 25
 - Docker (for PostgreSQL with `pgvector`)
-- [Ollama](https://ollama.com) running locally, with the embedding model pulled: `ollama pull nomic-embed-text`
+- [Ollama](https://ollama.com/download) for local embeddings
 - A Google Gemini API key
 
 ### 1. Configure
@@ -151,7 +151,18 @@ API_KEY=<your Gemini API key>
 docker compose up -d
 ```
 
-### 3. Run the backend
+### 3. Start Ollama
+
+Install and start Ollama from the [official download page](https://ollama.com/download), then pull the embedding model:
+
+```bash
+ollama pull nomic-embed-text
+curl http://localhost:11434/api/tags
+```
+
+The `curl` command should return a model list that includes `nomic-embed-text`. Keep Ollama running while using the backend. On Linux, run `ollama serve` in a separate terminal if the server is not already running.
+
+### 4. Run the backend
 
 Spring Boot doesn't read `.env` files by itself, so load it into the shell first:
 
@@ -162,9 +173,9 @@ set -a; source .env; set +a
 
 The API starts on `http://127.0.0.1:8080`. On first start, Flyway creates the schema and demo data, and the leave policy is indexed for RAG.
 
-### 4. Run the frontend
+### 5. Run the frontend
 
-The backend only accepts browser requests from `http://127.0.0.1:5500`. Serve `ELMS-Frontend` on that address, using VS Code **Live Server** or:
+The backend only accepts browser requests from `http://127.0.0.1:5500`. In a separate terminal, from the repository root, serve `ELMS-Frontend` on that address using VS Code **Live Server** or:
 
 ```bash
 cd ELMS-Frontend
@@ -184,6 +195,19 @@ Open **http://127.0.0.1:5500**. Use `127.0.0.1`, not `localhost`.
 | `EMP005` | Meena Rao | Software Engineer | EMP002 |
 
 All demo accounts use the password **`Demo@1234`**. Log in as `EMP004` to apply for leave, then as `EMP002` to approve it.
+
+### Run the backend tests
+
+From the repository root, configure `ELMS-Backend/.env` as above, then run:
+
+```bash
+cd ELMS-Backend
+set -a; source .env; set +a
+docker compose up -d
+./mvnw test
+```
+
+The application-context test uses a mock vector store, so Ollama is not needed for the test suite. A non-empty placeholder `API_KEY` is enough for tests; using the chat assistant requires a real Gemini key. Running the backend itself still requires Ollama with `nomic-embed-text` installed.
 
 ## 🔌 Connecting an MCP Client
 
@@ -213,6 +237,8 @@ Send the returned `accessToken` as `Authorization: Bearer <token>`. Tokens are v
 | `POST` | `/api/leave-requests/{id}/medical-certificate` | Upload a medical certificate |
 | `GET` | `/api/leave-requests/{id}/medical-certificate` | Download the certificate |
 | `POST` | `/api/assistant/messages` | Send a message to the AI assistant |
+
+Each successful refresh replaces the refresh cookie and invalidates the previous token. Replacement tokens keep the original seven-day session expiry; after that, the employee logs in again.
 
 
 ## 📁 Project Structure

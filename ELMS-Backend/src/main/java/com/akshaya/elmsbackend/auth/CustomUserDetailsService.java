@@ -37,6 +37,9 @@ public class CustomUserDetailsService implements UserDetailsService {
                                 "Invalid employee ID or password"
                         )
                 );
+        if (!employee.isActive()) {
+            throw new UsernameNotFoundException("Invalid employee ID or password");
+        }
 
         EmployeeCredential credential = employeeCredentialRepository
                 .findById(employee.getId())
